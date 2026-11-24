@@ -30,6 +30,28 @@ else()
   set(ARCH_PAIR "unknown")
 endif()
 message(STATUS "FMI3 Architecture pair: ${ARCH_PAIR}")
+
+# Universal macOS builds: one binaries/<arch>-darwin folder per slice, thinned with lipo
+set(ARCH_PAIRS ${ARCH_PAIR})
+set(FMU_LIPO_THIN FALSE)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES _osx_arch_count)
+  if(_osx_arch_count GREATER 1)
+    find_program(LIPO_EXECUTABLE lipo REQUIRED)
+    set(FMU_LIPO_THIN TRUE)
+  endif()
+  set(ARCH_PAIRS)
+  foreach(_osx_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+    if(_osx_arch STREQUAL "arm64")
+      list(APPEND ARCH_PAIRS "aarch64-darwin")
+    elseif(_osx_arch STREQUAL "x86_64")
+      list(APPEND ARCH_PAIRS "x86_64-darwin")
+    else()
+      message(FATAL_ERROR "Unsupported CMAKE_OSX_ARCHITECTURES entry for FMU: ${_osx_arch}")
+    endif()
+  endforeach()
+  message(STATUS "FMI3 Architecture pairs: ${ARCH_PAIRS}")
+endif()
 set(FMU_INSTALL_COMPONENT fmu)
 set(FMU_TARGETS)
 
@@ -67,16 +89,41 @@ macro(add_fmu_library LIB_NAME)
   set(FMU_DESTINATION "${CMAKE_CURRENT_LIST_DIR}/fmu/${LIB_NAME}")
   message(STATUS "FMU destination: ${FMU_DESTINATION}")
   list(APPEND FMU_TARGETS ${LIB_NAME})
-  install(TARGETS ${LIB_NAME}
-    LIBRARY
-      DESTINATION "${FMU_DESTINATION}/binaries/${ARCH_PAIR}"
-      COMPONENT ${FMU_INSTALL_COMPONENT}
-      EXCLUDE_FROM_ALL
-    RUNTIME
-      DESTINATION "${FMU_DESTINATION}/binaries/${ARCH_PAIR}"
-      COMPONENT ${FMU_INSTALL_COMPONENT}
-      EXCLUDE_FROM_ALL
-  )
+  foreach(_pair IN LISTS ARCH_PAIRS)
+    install(TARGETS ${LIB_NAME}
+      LIBRARY
+        DESTINATION "${FMU_DESTINATION}/binaries/${_pair}"
+        COMPONENT ${FMU_INSTALL_COMPONENT}
+        EXCLUDE_FROM_ALL
+      RUNTIME
+        DESTINATION "${FMU_DESTINATION}/binaries/${_pair}"
+        COMPONENT ${FMU_INSTALL_COMPONENT}
+        EXCLUDE_FROM_ALL
+    )
+  endforeach()
+  if(FMU_LIPO_THIN)
+    foreach(_osx_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+      if(_osx_arch STREQUAL "arm64")
+        set(_pair "aarch64-darwin")
+      else()
+        set(_pair "x86_64-darwin")
+      endif()
+      set(_lib "${FMU_DESTINATION}/binaries/${_pair}/$<TARGET_FILE_NAME:${LIB_NAME}>")
+      install(CODE "
+        execute_process(
+          COMMAND \"${LIPO_EXECUTABLE}\" \"${_lib}\" -thin ${_osx_arch} -output \"${_lib}\"
+          RESULT_VARIABLE lipo_result
+          ERROR_VARIABLE lipo_error
+        )
+        if(NOT lipo_result EQUAL 0)
+          message(FATAL_ERROR \"lipo -thin ${_osx_arch} failed for ${_lib}: \${lipo_error}\")
+        endif()
+      "
+        COMPONENT ${FMU_INSTALL_COMPONENT}
+        EXCLUDE_FROM_ALL
+      )
+    endforeach()
+  endif()
   install(
     FILES ${CMAKE_CURRENT_LIST_DIR}/${LIB_NAME}/modelDescription.xml
     DESTINATION ${FMU_DESTINATION}

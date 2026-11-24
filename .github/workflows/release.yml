@@ -36,7 +36,7 @@ jobs:
             mads_asset: "*Linux-aarch64.tar.gz"
 
           - name: macOS Universal
-            os: macos-15
+            os: macos-latest
             package: macos-universal
             mads_asset: "*Darwin-universal.sh"
             cmake_osx_architectures: "arm64;x86_64"
