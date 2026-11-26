@@ -7,12 +7,12 @@
 
 #include "../FmuInstance.hpp"
 #include "../goback.hpp"
-#include <agent.hpp>
+#include <mads/agent.hpp>
 #include <chrono>
 #include <cmath>
 #include <cxxopts.hpp>
 #include <filesystem>
-#include <mads.hpp>
+#include <mads/mads.hpp>
 #include <rang.hpp>
 #include <array>
 #ifndef __linux__
