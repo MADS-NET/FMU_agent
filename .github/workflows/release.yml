@@ -111,13 +111,13 @@ jobs:
           archive="$RUNNER_TEMP/mads-release/mads.tar.gz"
           tar -xzf "$archive" -C "$RUNNER_TEMP/mads"
 
-          agent_header="$(find "$RUNNER_TEMP/mads" -type f -path '*/include/agent.hpp' -print -quit)"
+          agent_header="$(find "$RUNNER_TEMP/mads" -type f -path '*/include/mads/agent.hpp' -print -quit)"
           if [ -z "$agent_header" ]; then
             echo "Could not find MADS headers after extracting $archive" >&2
             exit 1
           fi
 
-          mads_root="${agent_header%/include/agent.hpp}"
+          mads_root="${agent_header%/include/mads/agent.hpp}"
           test -f "$mads_root/lib/libMadsCore.so"
 
           echo "MADS_ROOT=$mads_root" >> "$GITHUB_ENV"
@@ -167,13 +167,13 @@ jobs:
 
           sh "$installer" --skip-license --prefix="$RUNNER_TEMP/mads" --exclude-subdir
 
-          agent_header="$(find "$RUNNER_TEMP/mads" -type f -path '*/include/agent.hpp' -print -quit)"
+          agent_header="$(find "$RUNNER_TEMP/mads" -type f -path '*/include/mads/agent.hpp' -print -quit)"
           if [ -z "$agent_header" ]; then
             echo "Could not find MADS headers after running $installer" >&2
             exit 1
           fi
 
-          mads_root="${agent_header%/include/agent.hpp}"
+          mads_root="${agent_header%/include/mads/agent.hpp}"
           test -f "$mads_root/lib/libMadsCore.dylib"
 
           echo "MADS_ROOT=$mads_root" >> "$GITHUB_ENV"
@@ -224,14 +224,15 @@ jobs:
           }
 
           $agentHeader = Get-ChildItem $installRoot -Recurse -Filter agent.hpp |
-            Where-Object { $_.FullName -match '\\include\\agent\.hpp$' } |
+            Where-Object { $_.FullName -match '\\include\\mads\\agent\.hpp$' } |
             Select-Object -First 1
 
           if (-not $agentHeader) {
             throw "Could not find MADS headers after running $installer"
           }
 
-          $madsRoot = Split-Path (Split-Path $agentHeader.FullName -Parent) -Parent
+          # <root>\include\mads\agent.hpp
+          $madsRoot = Split-Path (Split-Path (Split-Path $agentHeader.FullName -Parent) -Parent) -Parent
           $madsImportLibrary = Join-Path $madsRoot "lib\MadsCore.lib"
           if (-not (Test-Path $madsImportLibrary)) {
             throw "Could not find $madsImportLibrary"

@@ -57,7 +57,8 @@ if(NOT EXISTS "${MADS_PREFIX}/include/mads/agent.hpp")
   )
 endif()
 
-include_directories("${MADS_PREFIX}/include")
+# MADS v3 bundles nlohmann/json, cxxopts and rang under include/mads/vendor
+include_directories("${MADS_PREFIX}/include" "${MADS_PREFIX}/include/mads/vendor")
 link_directories("${MADS_PREFIX}/lib")
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "${MADS_PREFIX}" CACHE PATH "Install prefix" FORCE)
@@ -85,7 +86,7 @@ message(STATUS "Example FMUs will be compiled and install_fmu will be available:
 #             |_|                                                 
 
 # cxxopts is header-only and provided by the MADS installation
-# (${MADS_PREFIX}/include/cxxopts.hpp), alongside LibMadsCore
+# (${MADS_PREFIX}/include/mads/vendor/cxxopts.hpp), alongside LibMadsCore
 include(FetchContent)
 
 set(FMI4C_BUILD_TESTS ON CACHE BOOL "" FORCE)
