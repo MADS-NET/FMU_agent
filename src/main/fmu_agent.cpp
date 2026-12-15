@@ -7,17 +7,21 @@
 
 #include "../FmuInstance.hpp"
 #include "../goback.hpp"
-#include <mads/agent.hpp>
 #include <chrono>
 #include <cmath>
 #include <cxxopts.hpp>
 #include <filesystem>
+#include <mads/agent.hpp>
+#include <mads/agent_app.hpp>
 #include <mads/mads.hpp>
-#include <rang.hpp>
+#ifndef CONTROL_TOPIC // MADS < 3.1
+#define CONTROL_TOPIC "control"
+#endif
 #include <array>
+#include <rang.hpp>
 #ifndef __linux__
 #include <format>
-#endif 
+#endif
 
 using namespace std;
 using namespace chrono_literals;
@@ -34,24 +38,23 @@ bool inspect_fmu(filesystem::path const &path) {
   fmu.initialize();
   const FmuWrapper::SolverParams defaults;
   auto model_name = fmu.model_name();
-  
-  cout << style::bold 
-       << "Inspecting model at:    " << fg::green << path.string() << fg::reset
+
+  cout << style::bold << "Inspecting model at:    " << fg::green
+       << path.string() << fg::reset
        << "\nModel name (from .fmu): " << fg::green << model_name << fg::reset
        << "\nAgent name (default):   " << fg::green << "fmu_" << model_name
        << fg::reset << style::reset << endl;
   fmu.list_variables(cout);
   cout << endl
        << style::bold << "INI settings section (defaults):" << endl
-       << style::reset << fg::green
-       << "[fmu_" << model_name << "]"
+       << style::reset << fg::green << "[fmu_" << model_name << "]"
        << "\nperiod = 100"
-       << "\npub_topic = \"fmu_" <<  model_name << "\""
-       << "\nsub_topic = [\"" <<  model_name << "_control\"]"
+       << "\npub_topic = \"fmu_" << model_name << "\""
+       << "\nsub_topic = [\"" << model_name << "_control\"]"
        << "\nrelative_tol = " << defaults._rel_tol
        << "\nabsolute_tol = " << defaults._abs_tol
-       << "\nhmin = " << defaults._hmin
-       << "\n[fmu_" << model_name << ".parameters]"
+       << "\nhmin = " << defaults._hmin << "\n[fmu_" << model_name
+       << ".parameters]"
        << "\n# default values from FMU";
   for (const auto &param : fmu.get_param_names()) {
     cout << "\n" << param << " = " << fmu.value(param).dump();
@@ -66,36 +69,33 @@ bool inspect_fmu(filesystem::path const &path) {
   return true;
 }
 
-int main(int argc, char *const *argv) {
+int main(int argc, char *argv[]) {
   // Mads-related
-  string settings_uri = SETTINGS_URI;
-  bool crypto = false;
   bool trigger_mode = false;
-  filesystem::path key_dir(Mads::exec_dir() + "/../etc");
-  string client_key_name = "client";
-  string server_key_name = "broker";
-  Mads::auth_verbose auth_verbose = auth_verbose::off;
-  string agent_name = argv[0], agent_id;
   chrono::milliseconds period{100};
   // FMI-related
   filesystem::path fmu_path;
 
-  // Parse command line options ================================================
-  Options options(argv[0]);
-  // if needed, add here further CLI options
+  AgentApp agent(argv[0], SETTINGS_URI);
+  agent.add_agent_identity_options();
   // clang-format off
-  options.add_options()
+  agent.options()
     ("f, fmu", "FMU file to load", value<filesystem::path>())
     ("p,period", "Sampling period (default 100 ms)", value<size_t>())
-    ("n,name", "Agent name (default to fmu_<model name>)", value<string>())
     ("t,trigger", "Enable trigger mode")
-    ("i,agent-id", "Agent ID to be added to JSON frames", value<string>())
     ("inspect", "Inspect the FMU and exit");
   // clang-format on
-  options.parse_positional({"fmu"});
-  options.positional_help("<module.fmu>");
-  SETUP_OPTIONS(options, Agent);
+  agent.add_common_options();
+  agent.raw_options().parse_positional({"fmu"});
+  agent.raw_options().positional_help("<module.fmu>");
+  auto options_parsed = agent.parse_options(argc, argv);
+  if (int rc = AgentApp::handle_standard_exit_options<AgentApp>(
+          options_parsed, agent.raw_options(), argv);
+      rc >= 0) {
+    return rc;
+  }
 
+  // Agent setup ===============================================================
   if (options_parsed.count("fmu") != 0) {
     fmu_path = options_parsed["fmu"].as<filesystem::path>();
     if (fmu_path.extension() != ".fmu") {
@@ -118,34 +118,23 @@ int main(int argc, char *const *argv) {
     else
       exit(EXIT_FAILURE);
   }
-  
-  // Load FMU
+
+  // Load FMU ==================================================================
   FmuWrapper plant(fmu_path.string(), "plant");
-  agent_name = string("fmu_") + plant.model_name();
-  if (options_parsed.count("name") != 0) {
-    agent_name = options_parsed["name"].as<string>();
+  // --name is applied by init(); otherwise the name comes from the model
+  if (options_parsed.count("name") == 0) {
+    agent.set_agent_name("fmu_" + plant.model_name());
   }
 
-  // Create Agent
-  Agent agent(agent_name, settings_uri);
-  if (options_parsed.count("agent-id")) {
-    agent.set_agent_id(options_parsed["agent-id"].as<string>());
-  }
-  if (crypto) {
-    agent.set_key_dir(key_dir);
-    agent.client_key_name = client_key_name;
-    agent.server_key_name = server_key_name;
-    agent.auth_verbose = auth_verbose;
-  }
   try {
-    agent.init(crypto);
+    agent.init(options_parsed);
   } catch (const std::exception &e) {
     std::cout << fg::red << "Error initializing agent: " << e.what()
               << fg::reset << endl;
     exit(EXIT_FAILURE);
   }
 
-  // Settings
+  // Settings ==================================================================
   json settings = agent.get_settings();
   period = chrono::milliseconds(settings.value("period", 100));
   if (options_parsed.count("period") != 0) {
@@ -198,23 +187,26 @@ int main(int argc, char *const *argv) {
     }
   }
 
-  // Connection
+  // Connect only once the FMU is ready: the exits above must not leave a
+  // startup event without its shutdown
   agent.enable_remote_control();
+  agent.enable_events();
   agent.connect();
-  agent.register_event(event_type::startup);
   agent.info();
   if (trigger_mode) {
-    period = 0ms; // not used in trigger mode, but set to 0 for clarity in output
-    cout << "  period:           " << style::bold << fg::yellow 
-         << "Trigger mode enabled" << fg::reset
-         << style::reset << endl;
+    period =
+        0ms; // not used in trigger mode, but set to 0 for clarity in output
+    cout << "  period:           " << style::bold << fg::yellow
+         << "Trigger mode enabled" << fg::reset << style::reset << endl;
   } else {
-    cout << "  period:           " << style::bold << period.count() << " ms" 
+    cout << "  period:           " << style::bold << period.count() << " ms"
          << style::reset << endl;
   }
   cout << "  FMU file path:    " << style::bold << fmu_path << style::reset
        << endl
-       << "  FMU type:          " << style::bold << ((plant.get_type() == 1) ? "Model Exchange" : "Co-Simulation") << style::reset << endl
+       << "  FMU type:          " << style::bold
+       << ((plant.get_type() == 1) ? "Model Exchange" : "Co-Simulation")
+       << style::reset << endl
        << "  relative tol:     " << style::bold << solver._rel_tol
        << style::reset << endl
        << "  absolute tol:     " << style::bold << solver._abs_tol
@@ -256,10 +248,12 @@ int main(int argc, char *const *argv) {
       plant.reset();
       init_plant();
       console_out[0] = sim_time() + ", Reset received";
-      if (early_exit) return;
+      if (early_exit)
+        return;
     }
     if (!in.contains("fmu_input") || !in["fmu_input"].is_object()) {
-      if (!reset) console_out[0] = sim_time() + ", Missing fmu_input";
+      if (!reset)
+        console_out[0] = sim_time() + ", Missing fmu_input";
       return;
     }
     console_out[1] = sim_time() + ", " + in["fmu_input"].dump();
@@ -285,7 +279,7 @@ int main(int argc, char *const *argv) {
   if (trigger_mode) {
     agent.loop([&]() -> chrono::milliseconds {
       if (agent.receive(false) == message_type::json &&
-          agent.last_topic() != "control") {
+          agent.last_topic() != CONTROL_TOPIC) {
         const string payload = get<1>(agent.last_message());
         now = chrono::steady_clock::now();
         if (first_trigger) { // the wait for the first message is not simulated
@@ -322,55 +316,55 @@ int main(int argc, char *const *argv) {
       }
 
       cout << goback(4) << fg::yellow << "Last message: " << console_out[0]
-        << fg::reset << endl
-        << "Received: " << console_out[1] << endl
-        << "Status update after: " << console_out[2] << endl
-        << "Simulation dt: " << dt << "s" << endl;
-      
+           << fg::reset << endl
+           << "Received: " << console_out[1] << endl
+           << "Status update after: " << console_out[2] << endl
+           << "Simulation dt: " << dt << "s" << endl;
+
       return 0ms;
     });
   } else {
-    agent.loop([&]() -> chrono::milliseconds {
-      // timing
-      now = chrono::steady_clock::now();
-      if (plant.get_fixed_step()) {
-        dt = period_us / 1e6;
-      } else {
-        dt = chrono::duration_cast<chrono::microseconds>(now - last_timestep)
-                 .count() / 1e6;
-        last_timestep = now;
-      }
-      // input: drain the queue, or with more than one message per period the
-      // plant would run on stale inputs
-      for (auto type = agent.receive(true); type != message_type::none;
-           type = agent.receive(true)) {
-        if (type == message_type::json && agent.last_topic() != "control") {
-          handle_message(get<1>(agent.last_message()), true);
-        }
-      }
-      // Integrate
-      plant.do_step(dt);
-      plant.get_status(status);
-      console_out[2] = sim_time();
-      auto tet = chrono::steady_clock::now() - now;
-      status["TET"] =
-          chrono::duration_cast<chrono::microseconds>(tet).count();
-      // output
-      agent.publish(status);
-      cout << goback(3) << fg::yellow << "Last message: " << console_out[0]
-            << fg::reset << endl
-            << "Received: " << console_out[1] << endl
-            << "Status update after: " << console_out[2] << endl;
-      return 0ms;
-    }, period);
+    agent.loop(
+        [&]() -> chrono::milliseconds {
+          // timing
+          now = chrono::steady_clock::now();
+          if (plant.get_fixed_step()) {
+            dt = period_us / 1e6;
+          } else {
+            dt =
+                chrono::duration_cast<chrono::microseconds>(now - last_timestep)
+                    .count() /
+                1e6;
+            last_timestep = now;
+          }
+          // input: drain the queue, or with more than one message per period
+          // the plant would run on stale inputs
+          for (auto type = agent.receive(true); type != message_type::none;
+               type = agent.receive(true)) {
+            if (type == message_type::json &&
+                agent.last_topic() != CONTROL_TOPIC) {
+              handle_message(get<1>(agent.last_message()), true);
+            }
+          }
+          // Integrate
+          plant.do_step(dt);
+          plant.get_status(status);
+          console_out[2] = sim_time();
+          auto tet = chrono::steady_clock::now() - now;
+          status["TET"] =
+              chrono::duration_cast<chrono::microseconds>(tet).count();
+          // output
+          agent.publish(status);
+          cout << goback(3) << fg::yellow << "Last message: " << console_out[0]
+               << fg::reset << endl
+               << "Received: " << console_out[1] << endl
+               << "Status update after: " << console_out[2] << endl;
+          return 0ms;
+        },
+        period);
   }
   cout << endl << fg::green << "FMU agent stopped" << fg::reset << endl;
-  agent.register_event(event_type::shutdown);
-  agent.disconnect();
-  if (agent.restart()) {
-    auto cmd = string(MADS_PREFIX) + argv[0];
-    cout << "Restarting " << cmd << "..." << endl;
-    execvp(cmd.c_str(), argv);
-  }
+  agent.disconnect(); // registers the shutdown event (enable_events)
+  agent.restart_if_requested(argv);
   return 0;
 }
